@@ -41,7 +41,9 @@ Mantenimiento de los expedientes **ya cargados**, en tres pasos. Nada se escribe
 
 > ⚠️ **El tema cargado a mano suele valer más que la carátula.** La localidad de destino del subsidio no figura en el `asunto` del portal: se anota a mano en el tema (por ejemplo `… - Gualeguaychú`), y de ahí salen el mapa y buena parte de la detección de programas. Por eso, antes de proponer un reemplazo, se compara qué detecta `detectarProgramaYDepto()` en el tema actual y en el asunto nuevo: si el reemplazo haría perder la localidad o el programa, ese expediente **se aparta en una lista propia y no se toca** con el botón normal. Tiene su propio botón ("Reemplazarlos igual") con una advertencia explícita. Sobre los datos reales, esto protege 498 de 1816 temas.
 
-Las escrituras van de a 3 en paralelo con la acción `editar` de siempre (sólo manda la columna que cambia), con progreso a la vista. Requiere la acción `ubicacion` en el Apps Script (ver arriba) para el paso 3; los pasos 1 y 2 funcionan sin backend nuevo.
+Las consultas al portal van de a 8 en paralelo (`PORTAL_CONCURRENCIA`) y las escrituras de a 3 (`CARGA_CONCURRENCIA`, con la acción `editar` de siempre, mandando sólo la columna que cambia), con progreso a la vista. Requiere la acción `ubicacion` en el Apps Script (ver arriba) para el paso 3; los pasos 1 y 2 funcionan sin backend nuevo.
+
+> **Por qué 8 para leer y 3 para escribir.** Medido contra el backend real: 6 consultas al portal tardan 12,5 s de a una, 3,7 s de a 3 y 2,2 s de a 6 — escala casi lineal, y con 8 simultáneas las 12 respuestas volvieron completas y sin errores. Leer no tiene riesgo de pisarse, así que conviene el paralelismo; escribir en la planilla sí, y ahí se mantiene 3. Con 8, revisar 128 expedientes pasa de ~4,5 minutos a ~35 segundos.
 
 ### Autocompletar el alta con el número de expediente (Registro → Nuevo expediente)
 

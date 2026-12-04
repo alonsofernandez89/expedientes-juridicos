@@ -1563,11 +1563,25 @@ async function consultarUbicacionExterna(nro) {
   } catch (e) { return { error: e.message }; }
 }
 function detenerRefrescarAutomatico() { refrescarAutoDetener = true; }
-// Cada consulta cuesta ~2,4 s (el portal tarda ~1,3 s y el Apps Script le suma su ida
-// y vuelta), asi que de a una por vez 128 expedientes eran unos 5 minutos. De a 3 baja
-// a ~2. Mismo criterio que CARGA_CONCURRENCIA: suficiente para que se note, suave para
-// el portal de la provincia.
-var REFRESCAR_CONCURRENCIA = 3;
+// Cada consulta cuesta ~2,1 s (el portal tarda ~1,3 s y el Apps Script le suma su ida y
+// vuelta), asi que de a una por vez 128 expedientes eran unos 5 minutos. Medido contra el
+// backend real, los pedidos en paralelo escalan casi lineal: 6 consultas tardan 12,5 s de
+// a una, 3,7 s de a 3 y 2,2 s de a 6; con 8 a la vez las 12 respuestas llegaron completas
+// y sin errores. Con 8 esos 128 expedientes bajan a ~35 segundos.
+// Ojo: esto vale para LEER del portal. Las escrituras en la planilla siguen de a 3
+// (CARGA_CONCURRENCIA), donde el riesgo de pisarse es otro.
+var PORTAL_CONCURRENCIA = 8;
+// Redibujar la lista entera (hasta 128 tarjetas) cada vez que vuelve una consulta era
+// barato de a una por vez, pero con 8 en paralelo se vuelve puro trabajo tirado y encima
+// pisa el campo de fecha si justo lo estabas tocando. Se refresca como mucho 3 veces por
+// segundo; al terminar siempre hay un render final.
+var refrescarUltimoRender = 0;
+function renderRefrescarListaSuave() {
+  var ahora = Date.now();
+  if (ahora - refrescarUltimoRender < 350) return;
+  refrescarUltimoRender = ahora;
+  renderRefrescarLista();
+}
 async function refrescarAutomatico() {
   if (refrescarAutoActivo) return;
   refrescarAutoActivo = true;
@@ -1601,11 +1615,11 @@ async function refrescarAutomatico() {
         refrescarFechaFila[fila] = parseFechaDDMMYYYY(res.fecha) || toInput(new Date());
       }
       progreso();
-      renderRefrescarLista();
+      renderRefrescarListaSuave();
     }
   }
   var hilos = [];
-  for (var h = 0; h < Math.min(REFRESCAR_CONCURRENCIA, filas.length); h++) hilos.push(worker());
+  for (var h = 0; h < Math.min(PORTAL_CONCURRENCIA, filas.length); h++) hilos.push(worker());
   await Promise.all(hilos);
   refrescarAutoActivo = false;
   renderRefrescarLista();
@@ -1675,7 +1689,7 @@ var cargaBackupHecho = false;
 var cargaGrupos = [];
 var cargaCorriendo = false, cargaDetener = false;
 var cargaNoEncontrados = [], cargaTemasPropuestos = [], cargaTemasRiesgo = [];
-var CARGA_CONCURRENCIA = 3; // de a 3 para no golpear de golpe al portal ni a la planilla
+var CARGA_CONCURRENCIA = 3; // escrituras en la planilla: de a 3, para no pisarse
 
 function abrirRefrescarCarga() {
   cargaGrupos = calcularGruposIniciador();
@@ -1866,7 +1880,7 @@ async function correrVerificacionCarga() {
     }
   }
   var hilos = [];
-  for (var h = 0; h < Math.min(CARGA_CONCURRENCIA, lista.length); h++) hilos.push(worker());
+  for (var h = 0; h < Math.min(PORTAL_CONCURRENCIA, lista.length); h++) hilos.push(worker());
   await Promise.all(hilos);
   cargaCorriendo = false;
   prog.textContent = 'Listo: ' + hechos + ' de ' + lista.length + ' revisados' + (cargaDetener ? ' (detenido)' : '') +
