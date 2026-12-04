@@ -1563,39 +1563,56 @@ async function consultarUbicacionExterna(nro) {
   } catch (e) { return { error: e.message }; }
 }
 function detenerRefrescarAutomatico() { refrescarAutoDetener = true; }
+// Cada consulta cuesta ~2,4 s (el portal tarda ~1,3 s y el Apps Script le suma su ida
+// y vuelta), asi que de a una por vez 128 expedientes eran unos 5 minutos. De a 3 baja
+// a ~2. Mismo criterio que CARGA_CONCURRENCIA: suficiente para que se note, suave para
+// el portal de la provincia.
+var REFRESCAR_CONCURRENCIA = 3;
 async function refrescarAutomatico() {
   if (refrescarAutoActivo) return;
   refrescarAutoActivo = true;
   refrescarAutoDetener = false;
   var filas = refrescarPendientes.slice();
-  var total = filas.length, hechos = 0, cambios = 0, errores = 0;
-  renderRefrescarLista();
-  for (var i = 0; i < filas.length; i++) {
-    if (refrescarAutoDetener) break;
-    var fila = filas[i];
-    if (refrescarPendientes.indexOf(fila) < 0) continue; // ya se resolvio a mano mientras corria
-    var e = expedientes.filter(function(x){ return x._fila === fila; })[0];
-    if (!e) continue;
-    hechos++;
+  var total = filas.length, hechos = 0, cambios = 0, errores = 0, i = 0;
+  function progreso() {
     document.getElementById('refrescar-progreso').textContent =
       'Revisando automáticamente: ' + hechos + ' / ' + total +
       (cambios ? ' · ' + cambios + ' cambio(s) detectado(s)' : '') +
       (errores ? ' · ' + errores + ' sin verificar' : '');
-    var res = await consultarUbicacionExterna(getExpte(e));
-    if (res.error) {
-      errores++;
-      refrescarAutoError[fila] = res.error;
-    } else if (sigueEnJuridicos(res.enteDestino)) {
-      refrescarPendientes = refrescarPendientes.filter(function(f){ return f !== fila; });
-    } else {
-      cambios++;
-      refrescarAutoDetectado[fila] = res;
-      refrescarFechaFila[fila] = parseFechaDDMMYYYY(res.fecha) || toInput(new Date());
-    }
-    renderRefrescarLista();
   }
+  progreso();
+  renderRefrescarLista();
+  async function worker() {
+    while (i < filas.length && !refrescarAutoDetener) {
+      var fila = filas[i++];
+      if (refrescarPendientes.indexOf(fila) < 0) continue; // ya se resolvio a mano mientras corria
+      var e = expedientes.filter(function(x){ return x._fila === fila; })[0];
+      if (!e) continue;
+      var res = await consultarUbicacionExterna(getExpte(e));
+      hechos++;
+      if (res.error) {
+        errores++;
+        refrescarAutoError[fila] = res.error;
+      } else if (sigueEnJuridicos(res.enteDestino)) {
+        refrescarPendientes = refrescarPendientes.filter(function(f){ return f !== fila; });
+      } else {
+        cambios++;
+        refrescarAutoDetectado[fila] = res;
+        refrescarFechaFila[fila] = parseFechaDDMMYYYY(res.fecha) || toInput(new Date());
+      }
+      progreso();
+      renderRefrescarLista();
+    }
+  }
+  var hilos = [];
+  for (var h = 0; h < Math.min(REFRESCAR_CONCURRENCIA, filas.length); h++) hilos.push(worker());
+  await Promise.all(hilos);
   refrescarAutoActivo = false;
   renderRefrescarLista();
+  // Despues de renderRefrescarLista(), que si no pisa el resumen con el conteo de pendientes.
+  document.getElementById('refrescar-progreso').textContent =
+    'Listo: ' + hechos + ' de ' + total + ' revisados' + (refrescarAutoDetener ? ' (detenido)' : '') +
+    ' · ' + cambios + ' cambio(s) detectado(s)' + (errores ? ' · ' + errores + ' sin verificar' : '');
 }
 function renderRefrescarLista() {
   var cont = document.getElementById('refrescar-lista');
