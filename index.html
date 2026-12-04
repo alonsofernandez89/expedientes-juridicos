@@ -225,6 +225,7 @@ tbody tr:hover td{background:var(--green-50)}
       </select>
       <button class="btn" onclick="abrirRefrescarUbicacion()" title="Revisar en el portal de la provincia si cada expediente en la Direccion ya salio">🔄 Refrescar ubicación</button>
       <button class="btn" onclick="abrirRefrescarCarga()" title="Corroborar los numeros contra el portal, traer el asunto de la caratula al tema y unificar iniciadores">🧹 Refrescar carga</button>
+      <span id="aviso-cache" style="display:none;font-size:11px;color:var(--muted)" title="Se está mostrando lo último que se cargó mientras se piden los datos actualizados">🔄 actualizando…</span>
     </div>
     <div id="loading" class="card">
       <div class="sk-row" style="width:35%"></div>
@@ -760,7 +761,7 @@ var SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwSU756qJ5v25v5G03YyHY
 var SCRIPT_URL_HISTORICO = 'https://script.google.com/macros/s/AKfycbzeVC3hSW3AZWjqw2WzbgvDzRhsvSrvfBcqT19yVtuiOu2A-GAfpD0lCaY06DQ8_EvGCA/exec';
 
 var expedientes = [], agentes = [], agentesInfo = [], programasData = [], licenciasData = [];
-var programaActivo = null, editIdx = null;
+var programaActivo = null, editIdx = null, editFila = null;
 var chartA = null, chartM = null, chartD = null, chartO = null, chartT = null;
 // Orden por defecto en Registro: ultimos ingresados primero (se puede cambiar clickeando
 // cualquier encabezado de columna, como ya permitia ordenarPor()).
@@ -1170,12 +1171,47 @@ function api(params, reintentos) {
   })();
 }
 
-async function cargar() {
+// Guarda la ultima respuesta del backend para poder pintar la tabla al instante en la
+// siguiente visita mientras se vuelve a pedir en segundo plano. Cada pedido al Apps
+// Script cuesta ~2 segundos (Google agrega un redirect), asi que sin esto la pantalla
+// arranca siempre en blanco aunque los datos casi no hayan cambiado.
+var CACHE_CLAVE = 'cache-datos-v1';
+var CACHE_MAX_MS = 12 * 3600 * 1000;
+function guardarCache(exp, ag, prog) {
+  try { localStorage.setItem(CACHE_CLAVE, JSON.stringify({ t: Date.now(), exp: exp, ag: ag, prog: prog })); } catch (e) {}
+}
+function leerCache() {
+  try {
+    var c = JSON.parse(localStorage.getItem(CACHE_CLAVE) || 'null');
+    if (!c || !Array.isArray(c.exp) || (Date.now() - c.t) > CACHE_MAX_MS) return null;
+    return c;
+  } catch (e) { return null; }
+}
+function avisoActualizando(visible) {
+  var el = document.getElementById('aviso-cache');
+  if (el) el.style.display = visible ? 'inline' : 'none';
+}
+function aplicarDatos(expRaw, agRaw, progRaw) {
+  expedientes = (Array.isArray(expRaw) ? expRaw : []).map(normalizarExpediente);
+  programasData = Array.isArray(progRaw) ? progRaw : [];
+  agentesInfo = (Array.isArray(agRaw) ? agRaw : []).filter(function(a){ return a && a.nombre; });
+  agentes = agentesInfo.map(function(a){ return a.nombre; });
+}
+// silencioso: no borra lo que ya esta en pantalla (se usa para refrescar despues de
+// guardar, sin dejar la tabla en blanco mientras tanto).
+async function cargar(silencioso) {
   var loading = document.getElementById('loading');
-  loading.innerHTML = SKELETON_HTML;
-  loading.style.display = 'block';
-  document.getElementById('tabla').style.display = 'none';
-  document.getElementById('paginacion').innerHTML = '';
+  var cache = silencioso ? null : leerCache();
+  if (cache) {
+    aplicarDatos(cache.exp, cache.ag, cache.prog);
+    renderAll();
+    avisoActualizando(true);
+  } else if (!silencioso) {
+    loading.innerHTML = SKELETON_HTML;
+    loading.style.display = 'block';
+    document.getElementById('tabla').style.display = 'none';
+    document.getElementById('paginacion').innerHTML = '';
+  }
   try {
     // Las tres hojas necesarias para la pantalla inicial se piden en paralelo (antes se
     // pedian una por una en serie, lo que multiplicaba por cuatro la espera al backend).
@@ -1185,15 +1221,15 @@ async function cargar() {
       api({ method: 'GET', hoja: 'agentes' }),
       api({ method: 'GET', hoja: 'programas' })
     ]);
-    expedientes = (Array.isArray(res[0]) ? res[0] : []).map(normalizarExpediente);
-    var agentesRaw = res[1];
-    programasData = res[2];
-    agentesInfo = (Array.isArray(agentesRaw) ? agentesRaw : []).filter(function(a){ return a && a.nombre; });
-    agentes = agentesInfo.map(function(a){ return a.nombre; });
+    aplicarDatos(res[0], res[1], res[2]);
+    guardarCache(res[0], res[1], res[2]);
+    avisoActualizando(false);
     renderAll();
-    celebrarCumpleanos();
+    if (!silencioso) celebrarCumpleanos();
   } catch (e) {
-    document.getElementById('loading').innerHTML = '<div class="alert" style="margin:0;border:none">⚠️ Error al conectar. Recarga con Ctrl+F5.</div>';
+    avisoActualizando(false);
+    if (silencioso || cache) toast('No se pudieron traer los últimos datos: ' + e.message, 'error');
+    else document.getElementById('loading').innerHTML = '<div class="alert" style="margin:0;border:none">⚠️ Error al conectar. Recarga con Ctrl+F5.</div>';
   }
 }
 async function initLicencias() {
@@ -3588,6 +3624,9 @@ async function buscarDatosPortal(automatico) {
 function abrirModal(idx) {
   if (idx === undefined) idx = null;
   editIdx = idx;
+  // Se recuerda la fila real: si entra un refresco de fondo con el modal abierto,
+  // el indice del array puede pasar a apuntar a otro expediente.
+  editFila = (idx !== null && expedientes[idx]) ? expedientes[idx]._fila : null;
   document.getElementById('modal-title').textContent = idx !== null ? 'Editar expediente' : 'Nuevo expediente';
   var today = new Date().toISOString().slice(0,10);
   if (idx !== null) {
@@ -3609,7 +3648,27 @@ async function guardar() {
   var datos = { 'expte.':expte, 'iniciador':document.getElementById('m-iniciador').value, 'ingreso':fmt(ingreso), 'reparto':fmt(document.getElementById('m-reparto').value), 'resp. asig':agente, 'tema':document.getElementById('m-tema').value, 'salio':fmt(document.getElementById('m-salio').value) };
   var btn = document.getElementById('btn-guardar'); btn.disabled = true; btn.textContent = 'Guardando...';
   try {
-    if (editIdx !== null) { datos._fila = expedientes[editIdx]._fila; await api({ accion:'editar', hoja:'expedientes', datos:datos }); toast('Expediente actualizado'); }
+    if (editIdx !== null) {
+      var ex = expedientes.filter(function(e){ return e._fila === editFila; })[0];
+      if (!ex) { toast('El expediente cambió mientras lo editabas. Volvé a abrirlo.', 'error'); btn.disabled = false; btn.textContent = 'Guardar'; return; }
+      datos._fila = editFila;
+      await api({ accion:'editar', hoja:'expedientes', datos:datos });
+      // Se actualiza en memoria en vez de volver a bajar las tres hojas: ya sabemos
+      // exactamente que cambio. Se guardan las fechas como las devuelve el <input>
+      // (AAAA-MM-DD), que es el formato que fmt() y toInput() saben leer.
+      ex.expte = expte;
+      ex.iniciador = document.getElementById('m-iniciador').value;
+      ex.ingreso = ingreso;
+      ex.reparto = document.getElementById('m-reparto').value;
+      ex.agente = agente;
+      ex.tema = document.getElementById('m-tema').value;
+      ex.salio = document.getElementById('m-salio').value;
+      toast('Expediente actualizado');
+      cerrarModal();
+      renderAll();
+      btn.disabled = false; btn.textContent = 'Guardar';
+      return;
+    }
     else {
       await api({ accion:'agregar', hoja:'expedientes', datos:datos });
       var det = detectarProgramaYDepto(datos.tema);
@@ -3618,14 +3677,22 @@ async function guardar() {
         catch (pe) { toast('Expediente guardado'); }
       } else { toast('Expediente guardado'); }
     }
-    cerrarModal(); await cargar();
+    // Alta: el numero de fila lo asigna la planilla, asi que hay que releer. Pero se
+    // hace en segundo plano, sin bloquear ni dejar la tabla en blanco: antes eran casi
+    // 3 segundos mas de espera con el modal cerrado y nada que hacer.
+    cerrarModal();
+    cargar(true);
   } catch (e) { toast('Error al guardar: ' + e.message, 'error'); }
   btn.disabled = false; btn.textContent = 'Guardar';
 }
 async function eliminar(idx) {
   if (!zonaDesbloqueada()) { toast('Solo el Director puede borrar expedientes.', 'error'); return; }
+  // La fila se fija ACA, antes de esperar la confirmacion: si mientras tanto entra un
+  // refresco de fondo, el indice del array podria apuntar a otro expediente.
+  var fila = expedientes[idx] && expedientes[idx]._fila;
+  if (!fila) { toast('No se pudo identificar el expediente. Recargá la página.', 'error'); return; }
   if (!await confirmar('¿Eliminas este expediente? Esta accion no se puede deshacer.', 'Eliminar')) return;
-  try { await api({ accion:'eliminar', hoja:'expedientes', datos:{ _fila:expedientes[idx]._fila } }); toast('Expediente eliminado'); await cargar(); } catch (e) { toast('Error: ' + e.message, 'error'); }
+  try { await api({ accion:'eliminar', hoja:'expedientes', datos:{ _fila:fila } }); toast('Expediente eliminado'); await cargar(); } catch (e) { toast('Error: ' + e.message, 'error'); }
 }
 function initFechas() {
   var hoy = new Date().toISOString().slice(0,10);
