@@ -117,6 +117,18 @@ En lugar de hostear `index.html` en GitHub Pages, servirlo con `HtmlService` des
 
 > Nota: poner un "token secreto" en este HTML **no sirve** como protección, porque el repo y la página son públicos — cualquier token del lado del cliente es visible.
 
+## Velocidad: dónde se va el tiempo
+
+Medido sobre el sitio publicado, con ~1900 expedientes: **el navegador no es el cuello de botella** (`renderTabla()` tarda ~12 ms y cambiar de pestaña ~140 ms). Casi todo el tiempo son los pedidos al Apps Script: **cada uno cuesta ~2 segundos**, y eso no depende del tamaño de la respuesta (la hoja `agentes` son 918 bytes y tarda igual que los 590 KB de `expedientes`). Google agrega además un redirect a `googleusercontent.com`, o sea dos viajes por pedido.
+
+Por eso las optimizaciones que importan son las que **evitan pedidos**, no las que achican datos:
+
+- **Caché local (`localStorage`, clave `cache-datos-v1`)**: la última respuesta de las tres hojas se guarda y, al abrir la app, se pinta la tabla al instante con eso mientras se piden los datos frescos en segundo plano. Mientras tanto se ve un `🔄 actualizando…` junto a los filtros. Primera carga ~2700 ms; las siguientes, **~170 ms** hasta ver la tabla. La caché se descarta si tiene más de 12 horas.
+- **Editar un expediente ya no recarga nada**: se actualiza en memoria, porque ya se sabe exactamente qué cambió (antes: escritura + recarga completa de las tres hojas). Las fechas se guardan en memoria como las devuelve el `<input>` (`AAAA-MM-DD`), que es lo que `fmt()` y `toInput()` saben leer; guardar ahí el formato `DD/MM/AAAA` que va a la planilla las rompería (`new Date("11/06/2026")` se lee como mes/día).
+- **Al dar de alta** sí hay que releer (el número de fila lo asigna la planilla), pero se hace en segundo plano y sin dejar la tabla en blanco: el modal se cierra enseguida.
+
+> ⚠️ Como ahora puede entrar un refresco **mientras hay un modal abierto**, el índice del array deja de ser una referencia confiable: `abrirModal()` guarda el `_fila` en `editFila` y `guardar()` ubica el expediente por ese número, no por posición. `eliminar()` fija el `_fila` antes de esperar la confirmación, por lo mismo. Sin eso se podría escribir sobre el expediente equivocado.
+
 ## Desarrollo local
 
 Es un archivo estático; basta servirlo con cualquier server local:
