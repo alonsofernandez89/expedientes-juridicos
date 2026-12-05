@@ -1602,25 +1602,44 @@ function parseFechaDDMMYYYY(s) {
   return m[3] + '-' + m[2].padStart(2, '0') + '-' + m[1].padStart(2, '0');
 }
 function sigueEnJuridicos(enteDestino) { return normTexto(enteDestino || '').indexOf('asuntos juridicos') >= 0; }
-async function consultarUbicacionExterna(nro) {
+// Sin limite de tiempo, un pedido que no vuelve deja ese hilo esperando para siempre y
+// la revision queda congelada a mitad de camino (pasa cuando el portal se satura: el
+// Apps Script se queda esperandolo y nunca responde). Con tope de 20 s y un reintento,
+// el expediente problematico queda marcado como "sin verificar" y la revision sigue.
+var PORTAL_TIMEOUT_MS = 20000;
+async function consultarUbicacionExterna(nro, intentos) {
   var s = String(nro || '').replace(/\D/g, '');
   if (!s) return { error: 'Sin número de expediente' };
-  try {
-    var r = await fetch(SCRIPT_URL + '?hoja=ubicacion&nro=' + encodeURIComponent(s) + '&t=' + Date.now());
-    var data = await r.json();
-    if (data && data.error) return { error: data.error };
-    return data || {};
-  } catch (e) { return { error: e.message }; }
+  if (intentos === undefined) intentos = 2;
+  for (var i = 0; i < intentos; i++) {
+    var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var reloj = ctrl ? setTimeout(function(){ ctrl.abort(); }, PORTAL_TIMEOUT_MS) : null;
+    try {
+      var r = await fetch(SCRIPT_URL + '?hoja=ubicacion&nro=' + encodeURIComponent(s) + '&t=' + Date.now(),
+                          ctrl ? { signal: ctrl.signal } : undefined);
+      if (reloj) clearTimeout(reloj);
+      var data = await r.json();
+      if (data && data.error) return { error: data.error };
+      return data || {};
+    } catch (e) {
+      if (reloj) clearTimeout(reloj);
+      var colgado = (e && e.name === 'AbortError');
+      if (i === intentos - 1) return { error: colgado ? 'el portal no respondió en 20 segundos' : (e && e.message) || 'error de red' };
+      await new Promise(function(res){ setTimeout(res, 800 * (i + 1)); });
+    }
+  }
 }
 function detenerRefrescarAutomatico() { refrescarAutoDetener = true; }
 // Cada consulta cuesta ~2,1 s (el portal tarda ~1,3 s y el Apps Script le suma su ida y
 // vuelta), asi que de a una por vez 128 expedientes eran unos 5 minutos. Medido contra el
 // backend real, los pedidos en paralelo escalan casi lineal: 6 consultas tardan 12,5 s de
 // a una, 3,7 s de a 3 y 2,2 s de a 6; con 8 a la vez las 12 respuestas llegaron completas
-// y sin errores. Con 8 esos 128 expedientes bajan a ~35 segundos.
+// y sin errores. Pero con 8 el portal se saturo en uso real y la revision quedo
+// congelada a mitad: se baja a 5, que sigue dando ~55 s para 128 expedientes, y ademas
+// cada consulta tiene tope de tiempo (PORTAL_TIMEOUT_MS) para que ninguna cuelgue todo.
 // Ojo: esto vale para LEER del portal. Las escrituras en la planilla siguen de a 3
 // (CARGA_CONCURRENCIA), donde el riesgo de pisarse es otro.
-var PORTAL_CONCURRENCIA = 8;
+var PORTAL_CONCURRENCIA = 5;
 // Redibujar la lista entera (hasta 128 tarjetas) cada vez que vuelve una consulta era
 // barato de a una por vez, pero con 8 en paralelo se vuelve puro trabajo tirado y encima
 // pisa el campo de fecha si justo lo estabas tocando. Se refresca como mucho 3 veces por
