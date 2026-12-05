@@ -481,7 +481,7 @@ tbody tr:hover td{background:var(--green-50)}
   </div>
 </div>
 
-<div class="footer">Direccion | Telefono<br><a href="https://portal.entrerios.gov.ar/desarrollohumano" target="_blank">portal.entrerios.gov.ar/desarrollohumano</a></div>
+<div class="footer">Direccion | Telefono &middot; <span style="opacity:.6">v2026-12-05</span><br><a href="https://portal.entrerios.gov.ar/desarrollohumano" target="_blank">portal.entrerios.gov.ar/desarrollohumano</a></div>
 
 <div class="overlay" id="overlay">
   <div class="modal">
@@ -1606,7 +1606,7 @@ function sigueEnJuridicos(enteDestino) { return normTexto(enteDestino || '').ind
 // la revision queda congelada a mitad de camino (pasa cuando el portal se satura: el
 // Apps Script se queda esperandolo y nunca responde). Con tope de 20 s y un reintento,
 // el expediente problematico queda marcado como "sin verificar" y la revision sigue.
-var PORTAL_TIMEOUT_MS = 20000;
+var PORTAL_TIMEOUT_MS = 10000;
 async function consultarUbicacionExterna(nro, intentos) {
   var s = String(nro || '').replace(/\D/g, '');
   if (!s) return { error: 'Sin número de expediente' };
@@ -1624,7 +1624,7 @@ async function consultarUbicacionExterna(nro, intentos) {
     } catch (e) {
       if (reloj) clearTimeout(reloj);
       var colgado = (e && e.name === 'AbortError');
-      if (i === intentos - 1) return { error: colgado ? 'el portal no respondió en 20 segundos' : (e && e.message) || 'error de red' };
+      if (i === intentos - 1) return { error: colgado ? 'el portal no respondió en 10 segundos' : (e && e.message) || 'error de red' };
       await new Promise(function(res){ setTimeout(res, 800 * (i + 1)); });
     }
   }
@@ -1657,22 +1657,42 @@ async function refrescarAutomatico() {
   refrescarAutoDetener = false;
   var filas = refrescarPendientes.slice();
   var total = filas.length, hechos = 0, cambios = 0, errores = 0, i = 0;
+  // Diagnostico en vivo: si la conexion de la oficina no soporta varias consultas a la
+  // vez, el contador parece "congelado" sin explicacion. Mostrando cuantas estan en
+  // curso y hace cuanto que no vuelve ninguna, se ve que esta esperando, no colgado.
+  var enVuelo = 0, ultima = Date.now(), sinRespuestaSeguidas = 0, limite = PORTAL_CONCURRENCIA, yaAviso = false;
   function progreso() {
+    var hace = Math.round((Date.now() - ultima) / 1000);
     document.getElementById('refrescar-progreso').textContent =
       'Revisando automáticamente: ' + hechos + ' / ' + total +
+      (enVuelo ? ' · ' + enVuelo + ' en curso' : '') +
+      (hace >= 5 ? ' · sin respuesta hace ' + hace + 's' : '') +
       (cambios ? ' · ' + cambios + ' cambio(s) detectado(s)' : '') +
       (errores ? ' · ' + errores + ' sin verificar' : '');
   }
   progreso();
+  var reloj = setInterval(progreso, 1000);
   renderRefrescarLista();
-  async function worker() {
+  async function worker(id) {
     while (i < filas.length && !refrescarAutoDetener) {
+      if (id >= limite) return; // se bajo la concurrencia: este hilo se retira
       var fila = filas[i++];
       if (refrescarPendientes.indexOf(fila) < 0) continue; // ya se resolvio a mano mientras corria
       var e = expedientes.filter(function(x){ return x._fila === fila; })[0];
       if (!e) continue;
+      enVuelo++;
       var res = await consultarUbicacionExterna(getExpte(e));
+      enVuelo--; ultima = Date.now();
       hechos++;
+      // Si se acumulan consultas sin respuesta, el problema es la conexion y no el
+      // expediente: se sigue de a una en vez de insistir en paralelo.
+      if (res.error && res.error.indexOf('no respondió') >= 0) {
+        sinRespuestaSeguidas++;
+        if (sinRespuestaSeguidas >= 3 && limite > 1) {
+          limite = 1;
+          if (!yaAviso) { yaAviso = true; toast('La conexión no está soportando varias consultas a la vez. Sigo de a una, más lento.', 'error'); }
+        }
+      } else { sinRespuestaSeguidas = 0; }
       if (res.error) {
         errores++;
         refrescarAutoError[fila] = res.error;
@@ -1688,8 +1708,9 @@ async function refrescarAutomatico() {
     }
   }
   var hilos = [];
-  for (var h = 0; h < Math.min(PORTAL_CONCURRENCIA, filas.length); h++) hilos.push(worker());
+  for (var h = 0; h < Math.min(limite, filas.length); h++) hilos.push(worker(h));
   await Promise.all(hilos);
+  clearInterval(reloj);
   refrescarAutoActivo = false;
   renderRefrescarLista();
   // Despues de renderRefrescarLista(), que si no pisa el resumen con el conteo de pendientes.
