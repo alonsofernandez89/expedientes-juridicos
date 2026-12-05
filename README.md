@@ -43,7 +43,9 @@ Mantenimiento de los expedientes **ya cargados**, en tres pasos. Nada se escribe
 
 Las consultas al portal van de a 8 en paralelo (`PORTAL_CONCURRENCIA`) y las escrituras de a 3 (`CARGA_CONCURRENCIA`, con la acción `editar` de siempre, mandando sólo la columna que cambia), con progreso a la vista. Requiere la acción `ubicacion` en el Apps Script (ver arriba) para el paso 3; los pasos 1 y 2 funcionan sin backend nuevo.
 
-> **Por qué 8 para leer y 3 para escribir.** Medido contra el backend real: 6 consultas al portal tardan 12,5 s de a una, 3,7 s de a 3 y 2,2 s de a 6 — escala casi lineal, y con 8 simultáneas las 12 respuestas volvieron completas y sin errores. Leer no tiene riesgo de pisarse, así que conviene el paralelismo; escribir en la planilla sí, y ahí se mantiene 3. Con 8, revisar 128 expedientes pasa de ~4,5 minutos a ~35 segundos.
+> **Por qué 5 para leer y 3 para escribir.** Medido contra el backend real: 6 consultas al portal tardan 12,5 s de a una, 3,7 s de a 3 y 2,2 s de a 6 — escala casi lineal, y con 8 simultáneas las 12 respuestas volvieron completas y sin errores. Leer no tiene riesgo de pisarse, así que conviene el paralelismo; escribir en la planilla sí, y ahí se mantiene 3. Con 5, revisar 128 expedientes pasa de ~4,5 minutos a ~55 segundos.
+>
+> Con 8 el portal se saturó en uso real y la revisión quedó **congelada a mitad de camino**: no por el paralelismo en sí, sino porque las consultas no tenían tope de tiempo y un pedido que no vuelve deja ese hilo esperando para siempre. Por eso cada consulta tiene ahora `PORTAL_TIMEOUT_MS` (20 s) con un reintento: el expediente problemático queda marcado como "sin verificar" y la revisión sigue. Volver a correrla reintenta sólo los que quedaron pendientes.
 
 ### Autocompletar el alta con el número de expediente (Registro → Nuevo expediente)
 
